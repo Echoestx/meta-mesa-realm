@@ -14,6 +14,7 @@
 (define-constant ERR-INVALID-SKILL-LEVEL (err u110))
 (define-constant ERR-RENTAL-ACTIVE (err u111))
 (define-constant ERR-EVOLUTION-COOLDOWN (err u112))
+(define-constant ERR-PROPOSAL-NOT-FOUND (err u113))
 
 ;; Contract Owner
 (define-constant CONTRACT-OWNER tx-sender)
@@ -157,6 +158,37 @@
   }
 )
 
+;; Helper function to calculate skill level based on XP
+(define-private (calculate-skill-level (xp uint))
+  (if (<= xp u100) u1
+    (if (<= xp u500) u2
+      (if (<= xp u1500) u3
+        (if (<= xp u3500) u4
+          (if (<= xp u7500) u5
+            u6))))))
+
+;; Helper function to get skill bonus
+(define-private (get-skill-bonus (player principal) (skill-type (string-ascii 32)))
+  (let ((skill-data (map-get? player-skills { player: player, skill-type: skill-type })))
+    (match skill-data
+      skill (get level skill)
+      u0)))
+
+;; Helper function to award governance tokens
+(define-private (award-governance-tokens (player principal) (amount uint))
+  (let ((current-tokens (default-to 
+    { balance: u0, earned-through-gameplay: u0, voting-power: u0, last-earned: u0, total-votes-cast: u0 }
+    (map-get? governance-tokens { player: player }))))
+    (map-set governance-tokens 
+      { player: player }
+      (merge current-tokens {
+        balance: (+ (get balance current-tokens) amount),
+        earned-through-gameplay: (+ (get earned-through-gameplay current-tokens) amount),
+        voting-power: (+ (get voting-power current-tokens) amount),
+        last-earned: block-height
+      }))
+    (ok true)))
+
 ;; Create Dynamic Gaming Asset
 (define-public (create-gaming-asset (asset-type (string-ascii 32)) (recipient principal))
   (let ((asset-id (var-get next-asset-id)))
@@ -209,7 +241,7 @@
     )
     
     ;; Award governance tokens based on skill
-    (award-governance-tokens tx-sender (* xp-gained (var-get skill-multiplier)))
+    (unwrap-panic (award-governance-tokens tx-sender (* xp-gained (/ (var-get skill-multiplier) u100))))
     (ok true)
   )
 )
@@ -272,7 +304,7 @@
 ;; Vote on Governance Proposal
 (define-public (vote-on-proposal (proposal-id uint) (vote-for bool))
   (let (
-    (proposal (unwrap! (map-get? governance-proposals { proposal-id: proposal-id }) ERR-ASSET-NOT-FOUND))
+    (proposal (unwrap! (map-get? governance-proposals { proposal-id: proposal-id }) ERR-PROPOSAL-NOT-FOUND))
     (player-tokens (unwrap! (map-get? governance-tokens { player: tx-sender }) ERR-INSUFFICIENT-GOVERNANCE-TOKENS))
     (existing-vote (map-get? player-votes { player: tx-sender, proposal-id: proposal-id }))
     (voting-power (get voting-power player-tokens))
@@ -293,7 +325,41 @@
     (if vote-for
       (map-set governance-proposals 
         { proposal-id: proposal-id }
-        (merge proposal { votes-for: (+ (get votes-for proposal) voting-power) })
-      )
+        (merge proposal { votes-for: (+ (get votes-for proposal) voting-power) }))
       (map-set governance-proposals 
         { proposal-id: proposal-id }
+        (merge proposal { votes-against: (+ (get votes-against proposal) voting-power) })))
+    
+    ;; Update player's total votes cast
+    (map-set governance-tokens 
+      { player: tx-sender }
+      (merge player-tokens { total-votes-cast: (+ (get total-votes-cast player-tokens) u1) }))
+    
+    (ok true)
+  )
+)
+
+;; Get asset information
+(define-read-only (get-asset (asset-id uint))
+  (map-get? assets { asset-id: asset-id })
+)
+
+;; Get game world information
+(define-read-only (get-game-world (world-id uint))
+  (map-get? game-worlds { world-id: world-id })
+)
+
+;; Get governance proposal information
+(define-read-only (get-proposal (proposal-id uint))
+  (map-get? governance-proposals { proposal-id: proposal-id })
+)
+
+;; Get player governance tokens
+(define-read-only (get-governance-tokens (player principal))
+  (map-get? governance-tokens { player: player })
+)
+
+;; Get player skills
+(define-read-only (get-player-skill (player principal) (skill-type (string-ascii 32)))
+  (map-get? player-skills { player: player, skill-type: skill-type })
+)
